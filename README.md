@@ -112,6 +112,11 @@ semitransparentes del recorte y genera `assets/AppIcon.icns` (macOS), `assets/ic
 `.exe` de Windows incrusta el `.ico` al compilar en Windows (si no se puede, la compilación avisa y la ventana
 sigue mostrando el icono).
 
+## Tipografía e iconos
+
+La interfaz usa [Inter](https://rsms.me/inter/) (`assets/fonts`, licencia SIL OFL 1.1 en `assets/fonts/Inter-LICENSE.txt`)
+y los iconos Material Symbols del crate `egui_material_icons` (Apache 2.0). Ambos van incrustados en el ejecutable.
+
 ## Dónde guarda la sesión
 
 Una configuración propia de rclone, separada de la que tengas tú:
@@ -128,6 +133,14 @@ Variables opcionales: `ONEDRIVE_COPIER_CONF` (otra ruta de configuración) y `ON
 
 ```bash
 cargo test --release
+```
+
+Para ver la interfaz sin abrir la aplicación, esta prueba ignorada dibuja la ventana a varios tamaños (tema oscuro y
+claro) y guarda capturas PNG en `target/screenshots` (o en `SCREENSHOT_DIR`). Necesita una GPU o un driver Vulkan por
+software como lavapipe (`mesa-vulkan-drivers` en Ubuntu):
+
+```bash
+cargo test --release screenshots -- --ignored
 ```
 
 Las pruebas contra un OneDrive real están marcadas como ignoradas. Hace falta una sesión ya iniciada
