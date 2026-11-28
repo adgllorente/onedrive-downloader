@@ -1,6 +1,6 @@
 # Copiar de OneDrive
 
-Aplicación de escritorio muy sencilla (Rust + egui) para macOS y Windows. Permite iniciar sesión en OneDrive,
+Aplicación de escritorio muy sencilla (Rust + egui) para macOS y Windows (también compila en Linux). Permite iniciar sesión en OneDrive,
 marcar las carpetas que se quieran y copiarlas a la carpeta de destino que se elija. El trabajo pesado lo hace
 [rclone](https://rclone.org), que se usa como motor.
 
@@ -46,29 +46,38 @@ cuenta y en las pruebas hechas con esta línea 3 flujos dieron ~4,3 MB/s frente 
 
 ## Requisitos
 
-- [rclone](https://rclone.org/downloads/): `brew install rclone` (macOS) o `winget install Rclone.Rclone` (Windows).
-  La app lo busca junto a su propio ejecutable, en el `PATH` y en las rutas habituales. También se puede copiar
-  el ejecutable de rclone al lado de la app para llevarla autocontenida.
+- **Para usarla: nada.** Las descargas de las releases llevan [rclone](https://rclone.org) dentro (en la `.app` de
+  macOS y junto al ejecutable en Windows y Linux), y la app usa primero el rclone que tiene al lado. Si se compila a
+  mano, la app también busca rclone en el `PATH` y en las rutas habituales (`brew install rclone`,
+  `winget install Rclone.Rclone`), o se puede copiar el ejecutable de rclone al lado del de la app.
 - Para compilar: [Rust](https://rustup.rs) (edición 2024).
 
 ## Descargas
 
-Los binarios para macOS (Apple Silicon e Intel) y Windows están en la pestaña **Releases** del repositorio. Cada
-zip lleva rclone dentro. Como la aplicación no está firmada, el sistema avisa la primera vez; las instrucciones están
-en las notas de cada release.
+Los binarios están en la pestaña **Releases** del repositorio, para macOS (Apple Silicon e Intel), Windows (x86_64) y
+Linux (x86_64 y ARM64). Cada descarga lleva rclone dentro, así que no hay que instalar nada más. Como la aplicación no
+está firmada, el sistema avisa la primera vez; las instrucciones están en las notas de cada release.
+
+- **Versiones estables:** una release por etiqueta (`1.0.0`, `1.1.0`...).
+- **Nightly:** la pre-release `nightly` se regenera con cada merge a `main` y tiene siempre lo último. Puede ser
+  inestable.
 
 ### Publicar una release
 
-El workflow `.github/workflows/release.yml` compila y prueba la aplicación en macOS (arm64 e Intel) y Windows. Al
-subir una etiqueta `v*` crea la release con los tres zips:
+El workflow `.github/workflows/release.yml` compila y prueba la aplicación en macOS (arm64 e Intel), Windows y Linux
+(x86_64 y arm64), y empaqueta cada uno con rclone:
 
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
+- **Push a `main`** (merge de un PR): sustituye la pre-release `nightly` por una nueva con los binarios de ese commit.
+- **Etiqueta** (`1.0.0` o `v1.0.0`): crea la release estable con todos los binarios. La etiqueta debe coincidir con
+  la `version` de `Cargo.toml`; si no, el workflow falla antes de compilar.
 
-La etiqueta debe coincidir con la `version` de `Cargo.toml`. En los pull requests y al lanzarlo a mano
-(Actions, «Run workflow») compila y sube los zips como artefactos, sin publicar nada.
+  ```bash
+  git tag 1.0.0
+  git push origin 1.0.0
+  ```
+
+- **Pull requests y lanzamiento manual** (Actions, «Run workflow»): compila y sube los paquetes como artefactos, sin
+  publicar nada.
 
 ## Compilar y ejecutar
 
