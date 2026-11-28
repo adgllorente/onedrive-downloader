@@ -58,6 +58,11 @@ Los binarios están en la pestaña **Releases** del repositorio, para macOS (App
 Linux (x86_64 y ARM64). Cada descarga lleva rclone dentro, así que no hay que instalar nada más. Como la aplicación no
 está firmada, el sistema avisa la primera vez; las instrucciones están en las notas de cada release.
 
+- **Instaladores:** `.dmg` en macOS y `-setup.exe` en Windows (instalación por usuario con acceso en el menú Inicio y
+  desinstalador).
+- **Portables:** `-portable.zip` (macOS y Windows) y `-portable.tar.gz` (Linux): se descomprimen y se ejecutan sin
+  instalar.
+
 - **Versiones estables:** una release por etiqueta (`1.0.0`, `1.1.0`...).
 - **Nightly:** la pre-release `nightly` se regenera con cada merge a `main` y tiene siempre lo último. Puede ser
   inestable.
@@ -102,7 +107,18 @@ scripts/bundle-macos.sh
 ```
 
 El resultado queda en `dist/Copiar de OneDrive.app`. No está firmada: si se descarga en otro Mac, macOS pedirá
-confirmación la primera vez (clic derecho, Abrir).
+confirmación la primera vez (clic derecho, Abrir). Para empaquetarla en una imagen `.dmg`:
+
+```bash
+scripts/make-dmg-macos.sh dist/OneDrive-Downloader.dmg
+```
+
+El instalador de Windows se genera con [Inno Setup 6](https://jrsoftware.org/isinfo.php) a partir de
+`packaging/windows/installer.iss` (tras `cargo build --release` y con `rclone.exe` en la raíz del repositorio):
+
+```powershell
+iscc /DAppVersion=1.0.1 packaging\windows\installer.iss
+```
 
 ## Icono
 
