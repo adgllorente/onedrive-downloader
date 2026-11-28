@@ -4,6 +4,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use eframe::egui;
+use egui::AtomExt as _;
+use egui_material_icons::MaterialIcon;
+use egui_material_icons::icons::*;
 
 use crate::engine::{self, Control, CopyEvent, CopyJob, Progress};
 use crate::fmt::{human_bytes, human_eta};
@@ -13,51 +16,99 @@ use crate::text;
 
 const MAX_ERRORS: usize = 500;
 const INDENT: f32 = 18.0;
-const ARROW: f32 = 14.0;
-const ROW_HEIGHT: f32 = 26.0;
-const DATE_COLUMN: f32 = 78.0;
+const ARROW: f32 = 18.0;
+const ROW_HEIGHT: f32 = 30.0;
+const DATE_COLUMN: f32 = 86.0;
 const SIZE_COLUMN: f32 = 64.0;
 const CARD_GAP: f32 = 10.0;
 /// Narrowest the tree and the copy panel can get, so neither squeezes the other when resizing.
 const TREE_MIN: f32 = 280.0;
 const COPY_MIN: f32 = 360.0;
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 120, 212);
+const ACCENT_HOVER: egui::Color32 = egui::Color32::from_rgb(22, 138, 228);
+const ACCENT_PRESSED: egui::Color32 = egui::Color32::from_rgb(0, 96, 172);
+const FOLDER: egui::Color32 = egui::Color32::from_rgb(232, 177, 62);
 const OK_GREEN: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
+const SEMIBOLD: &str = "semibold";
 
-/// Shared look for both themes: roomier spacing, rounded widgets and OneDrive blue as the accent.
+fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Inter as the interface font, Material Symbols for the icons, and a shared look for both themes:
+/// soft buttons without borders, rounded corners and OneDrive blue as the accent.
 pub fn setup_style(ctx: &egui::Context) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let font = |name: &str, data: &'static [u8], family: egui::FontFamily| {
+        FontInsert::new(name, egui::FontData::from_static(data), vec![InsertFontFamily { family, priority: FontPriority::Highest }])
+    };
+    ctx.add_font(font("Inter", include_bytes!("../assets/fonts/Inter-Regular.otf"), egui::FontFamily::Proportional));
+    ctx.add_font(font("Inter-SemiBold", include_bytes!("../assets/fonts/Inter-SemiBold.otf"), egui::FontFamily::Name(SEMIBOLD.into())));
+    egui_material_icons::initialize(ctx);
+
     ctx.all_styles_mut(|style| {
-        use egui::{FontId, TextStyle};
+        use egui::{Color32, FontId, Stroke, TextStyle};
         style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
         style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
-        style.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
+        style.text_styles.insert(TextStyle::Heading, semibold(16.0));
         style.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 4.0);
-        style.spacing.interact_size.y = 24.0;
-        let radius = egui::CornerRadius::same(6);
-        let widgets = &mut style.visuals.widgets;
-        for w in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-            w.corner_radius = radius;
+        style.spacing.button_padding = egui::vec2(12.0, 5.0);
+        style.spacing.interact_size.y = 28.0;
+
+        let dark = style.visuals.dark_mode;
+        let gray = |d: u8, l: u8| Color32::from_gray(if dark { d } else { l });
+        let v = &mut style.visuals;
+        v.panel_fill = gray(24, 245);
+        v.window_fill = gray(32, 255);
+        v.extreme_bg_color = gray(16, 255);
+        v.faint_bg_color = gray(30, 250);
+        v.selection.bg_fill = ACCENT;
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.hyperlink_color = ACCENT;
+        v.widgets.noninteractive.fg_stroke.color = gray(215, 40);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, gray(46, 222));
+        // Buttons: a soft filled background that gets a bit stronger on hover and press, never a border.
+        for (w, fill) in [
+            (&mut v.widgets.inactive, gray(44, 232)),
+            (&mut v.widgets.hovered, gray(56, 220)),
+            (&mut v.widgets.active, gray(66, 208)),
+            (&mut v.widgets.open, gray(56, 220)),
+        ] {
+            w.weak_bg_fill = fill;
+            w.bg_fill = fill;
+            w.bg_stroke = Stroke::NONE;
+            w.expansion = 0.0;
+            w.corner_radius = egui::CornerRadius::same(7);
+            w.fg_stroke.color = gray(230, 30);
         }
-        style.visuals.selection.bg_fill = ACCENT;
-        style.visuals.hyperlink_color = ACCENT;
+        v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
+        // Text fields and check boxes keep a thin border so they read as inputs.
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, gray(62, 205));
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
     });
 }
 
+fn icon(icon: MaterialIcon, size: f32) -> egui::RichText {
+    icon.rich_text().size(size)
+}
+
 /// A titled, rounded box that groups related controls.
-fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+fn card<R>(ui: &mut egui::Ui, symbol: MaterialIcon, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let visuals = ui.visuals();
-    let fill = if visuals.dark_mode { egui::Color32::from_gray(34) } else { egui::Color32::from_gray(253) };
     egui::Frame::new()
-        .fill(fill)
+        .fill(visuals.window_fill)
         .stroke(visuals.widgets.noninteractive.bg_stroke)
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(12))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(title).strong().size(15.0));
-            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(icon(symbol, 18.0).color(ACCENT));
+                ui.label(egui::RichText::new(title).font(semibold(14.5)));
+            });
+            ui.add_space(4.0);
             add(ui)
         })
         .inner
@@ -76,8 +127,51 @@ fn centered(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-fn primary_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(label).strong().color(egui::Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(110.0, 30.0))
+/// The main call to action: solid accent colour, white semibold text and an icon.
+fn primary_button(ui: &mut egui::Ui, symbol: MaterialIcon, label: &str, enabled: bool) -> egui::Response {
+    use egui::text::{LayoutJob, TextFormat};
+    let white = egui::Color32::WHITE;
+    let mut job = LayoutJob::default();
+    let format = |font_id| TextFormat { font_id, color: white, valign: egui::Align::Center, ..Default::default() };
+    job.append(symbol.codepoint, 0.0, format(egui::FontId::new(18.0, symbol.font_family())));
+    job.append(label, 6.0, format(semibold(14.0)));
+    let galley = ui.painter().layout_job(job);
+    let size = egui::vec2((galley.size().x + 36.0).max(130.0), 36.0);
+    let (rect, response) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            ACCENT.gamma_multiply(0.4)
+        } else if response.is_pointer_button_down_on() {
+            ACCENT_PRESSED
+        } else if response.hovered() {
+            ACCENT_HOVER
+        } else {
+            ACCENT
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+        let text_color = if enabled { white } else { white.gamma_multiply(0.7) };
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text_color);
+    }
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
+}
+
+/// A regular (soft) button with an icon in front of the text.
+fn button(ui: &mut egui::Ui, symbol: MaterialIcon, label: &str, enabled: bool) -> egui::Response {
+    let response = ui.add_enabled(enabled, egui::Button::new((icon(symbol, 17.0), label)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
+}
+
+/// An icon without a frame that only shows its background on hover; `label` is the tooltip and the
+/// accessible name.
+fn icon_button(ui: &mut egui::Ui, symbol: MaterialIcon, label: &str, enabled: bool) -> egui::Response {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(icon(symbol, 18.0)).frame_when_inactive(false).min_size(egui::vec2(28.0, 28.0)),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response.on_hover_text(label)
 }
 
 /// A right-aligned, fixed-width column of weak text, so dates and sizes line up from row to row.
@@ -433,14 +527,17 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let copying = self.is_copying();
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Copiar de OneDrive").strong().size(16.0));
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(icon(ICON_CLOUD, 22.0).color(ACCENT));
+            ui.label(egui::RichText::new("Copiar de OneDrive").font(semibold(15.5)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.logged_in {
-                    if ui.add_enabled(!copying, egui::Button::new("Cerrar sesión")).clicked() {
+                    if button(ui, ICON_LOGOUT, "Cerrar sesión", !copying).clicked() {
                         self.logout();
                     }
+                    ui.add_space(4.0);
                     ui.weak("Sesión iniciada");
                     let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot.center(), 4.0, OK_GREEN);
@@ -449,24 +546,24 @@ impl App {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
 
     fn missing_rclone(&mut self, ui: &mut egui::Ui) {
         centered(ui, |ui| {
-            card(ui, "No encuentro rclone", |ui| {
+            card(ui, ICON_ERROR, "No encuentro rclone", |ui| {
                 ui.label("Esta aplicación usa rclone para hablar con OneDrive. Instálalo y pulsa «Volver a comprobar»:");
                 ui.add_space(4.0);
                 ui.monospace("macOS:    brew install rclone");
                 ui.monospace("Windows:  winget install Rclone.Rclone");
                 ui.add_space(4.0);
                 ui.weak("También puedes copiar el ejecutable de rclone junto a esta aplicación, o indicarlo a mano.");
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.add(primary_button("Volver a comprobar")).clicked() {
+                    if primary_button(ui, ICON_REFRESH, "Volver a comprobar", true).clicked() {
                         self.rclone = engine::find_rclone();
                     }
-                    if ui.button("Elegir rclone…").clicked()
+                    if button(ui, ICON_FOLDER_OPEN, "Elegir rclone…", true).clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
                         self.rclone = Some(path);
@@ -478,17 +575,17 @@ impl App {
 
     fn login_screen(&mut self, ui: &mut egui::Ui) {
         centered(ui, |ui| {
-            card(ui, "Inicia sesión en OneDrive", |ui| {
+            card(ui, ICON_CLOUD, "Inicia sesión en OneDrive", |ui| {
                 ui.label("Se abrirá el navegador para que autorices el acceso con tu cuenta de Microsoft.");
                 ui.weak("La aplicación solo pide permiso de lectura: no puede modificar ni borrar nada en OneDrive.");
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 match &self.login {
                     LoginState::Running => {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Esperando a que termines en el navegador…");
                         });
-                        if ui.button("Cancelar").clicked() {
+                        if button(ui, ICON_CLOSE, "Cancelar", true).clicked() {
                             self.control.cancel();
                         }
                     }
@@ -497,7 +594,7 @@ impl App {
                             ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo iniciar sesión: {e}"));
                             ui.add_space(4.0);
                         }
-                        if ui.add(primary_button("Iniciar sesión")).clicked() {
+                        if primary_button(ui, ICON_LOGIN, "Iniciar sesión", true).clicked() {
                             self.start_login();
                         }
                     }
@@ -507,42 +604,45 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.heading("Carpetas y ficheros");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Actualizar").on_hover_text("Volver a leer OneDrive").clicked() {
+                if icon_button(ui, ICON_REFRESH, "Actualizar", true).clicked() {
                     self.refresh();
                 }
             });
         });
         ui.horizontal(|ui| {
-            let label = ui.label("Buscar:");
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(icon(ICON_SEARCH, 18.0)).on_hover_text("Buscar");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!self.query.is_empty(), egui::Button::new("×")).on_hover_text("Borrar la búsqueda").clicked() {
+                if !self.query.is_empty() && icon_button(ui, ICON_CLOSE, "Borrar la búsqueda", true).clicked() {
                     self.query.clear();
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("carpeta en todo OneDrive…")
+                        .hint_text("Buscar carpeta en todo OneDrive…")
+                        .margin(egui::Margin::symmetric(8, 5))
                         .desired_width(ui.available_width()),
-                )
-                .labelled_by(label.id);
+                );
             });
         });
         ui.horizontal(|ui| {
-            let label = ui.label("Ordenar por:");
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(icon(ICON_SORT, 18.0)).on_hover_text("Ordenar por");
             let before = self.sort;
             let combo = egui::ComboBox::from_id_salt("sort").selected_text(self.sort.label()).show_ui(ui, |ui| {
                 for key in SortKey::ALL {
                     ui.selectable_value(&mut self.sort, key, key.label());
                 }
             });
-            combo.response.labelled_by(label.id);
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Ordenar por"));
             if self.sort != before {
                 self.resort();
             }
         });
+        ui.add_space(2.0);
     }
 
     fn index_status(&mut self, ui: &mut egui::Ui, results: usize) {
@@ -562,7 +662,7 @@ impl App {
             }
             IndexState::Failed(e) => {
                 ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo indexar: {e}"));
-                if ui.small_button("Reintentar").clicked() {
+                if icon_button(ui, ICON_REFRESH, "Reintentar", true).clicked() {
                     self.index_state = IndexState::Idle;
                 }
             }
@@ -605,10 +705,17 @@ impl App {
         items.into_iter().map(Row::Match).collect()
     }
 
+    /// Check box, icon and name in one widget, so clicking the name also selects. The name is the part that
+    /// gets truncated, and it is also the accessible name of the check box.
     fn check_box(&self, ui: &mut egui::Ui, path: &str, is_dir: bool, label: &str, actions: &mut Vec<Action>) {
         let check = self.selection.check(path);
         let mut on = check == Check::On;
-        if ui.add(egui::Checkbox::new(&mut on, label).indeterminate(check == Check::Partial)).changed() {
+        let symbol = if is_dir { icon(ICON_FOLDER, 18.0).color(FOLDER) } else { icon(ICON_DRAFT, 18.0).color(ui.visuals().weak_text_color()) };
+        let name = egui::RichText::new(label).atom_shrink(true);
+        let response = ui.add(egui::Checkbox::new(&mut on, (symbol, name)).indeterminate(check == Check::Partial));
+        let enabled = ui.is_enabled();
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
+        if response.changed() {
             actions.push(Action::Select { path: path.to_string(), is_dir, on });
         }
     }
@@ -641,7 +748,7 @@ impl App {
             Row::Failed { depth, path, message } => {
                 ui.add_space(*depth as f32 * INDENT + ARROW);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Reintentar").clicked() {
+                    if icon_button(ui, ICON_REFRESH, "Reintentar", true).clicked() {
                         actions.push(Action::Retry(path.clone()));
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -653,8 +760,11 @@ impl App {
                 ui.add_space(*depth as f32 * INDENT);
                 if entry.is_dir {
                     let open = self.expanded.contains(&entry.path);
-                    let (_, response) = ui.allocate_exact_size(egui::vec2(ARROW, ARROW), egui::Sense::click());
-                    egui::collapsing_header::paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &response);
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(ARROW, ARROW), egui::Sense::click());
+                    let chevron = if open { ICON_EXPAND_MORE } else { ICON_CHEVRON_RIGHT };
+                    let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, chevron.codepoint, egui::FontId::new(20.0, chevron.font_family()), color);
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         actions.push(Action::Toggle(entry.path.clone()));
                     }
@@ -675,7 +785,7 @@ impl App {
             }
             Row::Match(item) => {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Abrir").on_hover_text("Mostrar en el árbol").clicked() {
+                    if icon_button(ui, ICON_MY_LOCATION, "Mostrar en el árbol", true).clicked() {
                         actions.push(Action::Reveal(item.path.clone()));
                     }
                     if show_date {
@@ -732,19 +842,25 @@ impl App {
 
     fn selection_card(&mut self, ui: &mut egui::Ui, plan: &[PlanItem]) {
         let mut remove = Vec::new();
-        card(ui, "Selección", |ui| {
+        card(ui, ICON_CHECKLIST, "Selección", |ui| {
             if plan.is_empty() {
                 ui.weak("Marca carpetas o ficheros en la lista. Al marcar una carpeta se incluye todo lo que contiene; puedes desmarcar lo que no quieras.");
             } else {
-                egui::ScrollArea::vertical().id_salt("plan").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical().id_salt("plan").max_height(160.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for item in plan {
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Quitar").clicked() {
+                                if icon_button(ui, ICON_CLOSE, "Quitar", true).clicked() {
                                     remove.push(item.clone());
                                 }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let symbol = match item {
+                                        PlanItem::Folder { .. } => icon(ICON_FOLDER, 18.0).color(FOLDER),
+                                        PlanItem::Files { .. } => icon(ICON_DRAFT, 18.0).color(ui.visuals().weak_text_color()),
+                                    };
+                                    ui.label(symbol);
                                     ui.add(egui::Label::new(describe(item)).truncate());
                                 });
                             });
@@ -752,10 +868,10 @@ impl App {
                     }
                 });
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             let calculating = matches!(self.size, SizeState::Running);
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(!plan.is_empty() && !calculating, egui::Button::new("Calcular tamaño")).clicked() {
+                if button(ui, ICON_CALCULATE, "Calcular tamaño", !plan.is_empty() && !calculating).clicked() {
                     self.start_size(plan.to_vec());
                 }
                 match &self.size {
@@ -765,7 +881,7 @@ impl App {
                         ui.weak("Calculando…");
                     }
                     SizeState::Done { files, bytes } => {
-                        ui.label(egui::RichText::new(format!("{files} ficheros · {}", human_bytes(*bytes))).strong());
+                        ui.label(egui::RichText::new(format!("{files} ficheros · {}", human_bytes(*bytes))).font(semibold(13.5)));
                     }
                     SizeState::Failed(e) => {
                         ui.colored_label(ui.visuals().error_fg_color, e);
@@ -780,34 +896,38 @@ impl App {
 
     fn destination_card(&mut self, ui: &mut egui::Ui, plan: &[PlanItem]) {
         let copying = self.is_copying();
-        card(ui, "Destino", |ui| {
+        card(ui, ICON_FOLDER_OPEN, "Destino", |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label("Carpeta:");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Elegir…").clicked()
+                    if button(ui, ICON_FOLDER_OPEN, "Elegir…", true).clicked()
                         && let Some(dir) = rfd::FileDialog::new().pick_folder()
                     {
                         self.dest = dir.display().to_string();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.dest).hint_text("elige dónde copiar").desired_width(ui.available_width()))
-                        .labelled_by(label.id);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.dest)
+                            .hint_text("Carpeta donde copiar")
+                            .margin(egui::Margin::symmetric(8, 5))
+                            .desired_width(ui.available_width()),
+                    );
                 });
             });
+            ui.add_space(2.0);
             ui.checkbox(&mut self.skip_existing, "No sobrescribir los ficheros que ya existan en el destino");
             ui.horizontal(|ui| {
-                let label = ui.label("Descargas simultáneas:");
+                let label = ui.label("Descargas simultáneas");
                 ui.add(egui::DragValue::new(&mut self.transfers).range(1..=16)).labelled_by(label.id).on_hover_text(
                     "4 por defecto. Más no siempre acelera: OneDrive limita el ritmo por cuenta.",
                 );
             });
             ui.weak("Cada carpeta se copia dentro del destino, con su mismo nombre. Nunca se borra nada.");
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             let can_copy = !copying && !plan.is_empty() && !self.dest.trim().is_empty();
             ui.horizontal(|ui| {
-                if ui.add_enabled(can_copy, primary_button("Copiar")).clicked() {
+                if primary_button(ui, ICON_DOWNLOAD, "Copiar", can_copy).clicked() {
                     self.start_copy();
                 }
-                if copying && ui.add(egui::Button::new("Cancelar").min_size(egui::vec2(0.0, 30.0))).clicked() {
+                if copying && button(ui, ICON_STOP, "Cancelar", true).clicked() {
                     self.control.cancel();
                 }
             });
@@ -818,26 +938,28 @@ impl App {
         match &self.copy {
             CopyState::Idle => {}
             CopyState::Finished(summary) => {
-                card(ui, "Resultado", |ui| {
+                card(ui, ICON_CHECK_CIRCLE, "Resultado", |ui| {
                     ui.label(summary);
                 });
             }
             CopyState::Running { index, total, name, progress } => {
-                card(ui, "Copiando", |ui| {
+                card(ui, ICON_DOWNLOADING, "Copiando", |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     ui.label(format!("Elemento {} de {}: {}", index + 1, total, name));
                     let fraction = if progress.total_bytes > 0 { progress.bytes as f32 / progress.total_bytes as f32 } else { 0.0 };
                     let fraction = fraction.clamp(0.0, 1.0);
-                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).desired_height(10.0).corner_radius(egui::CornerRadius::same(5)));
+                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).desired_height(8.0).corner_radius(egui::CornerRadius::same(4)));
                     let eta = progress.eta.map(|s| format!(" · quedan {}", human_eta(s))).unwrap_or_default();
-                    ui.label(format!(
-                        "{:.0} % · {} de {} · {}/s{}",
-                        fraction * 100.0,
-                        human_bytes(progress.bytes),
-                        human_bytes(progress.total_bytes),
-                        human_bytes(progress.speed as u64),
-                        eta
-                    ));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("{:.0} %", fraction * 100.0)).font(semibold(13.5)));
+                        ui.label(format!(
+                            "{} de {} · {}/s{}",
+                            human_bytes(progress.bytes),
+                            human_bytes(progress.total_bytes),
+                            human_bytes(progress.speed as u64),
+                            eta
+                        ));
+                    });
                     ui.label(format!("Ficheros: {} de {}", progress.files_done, progress.files_total));
                     for current in &progress.current {
                         ui.weak(current).on_hover_text(current);
@@ -852,7 +974,7 @@ impl App {
             return;
         }
         let color = ui.visuals().error_fg_color;
-        card(ui, &format!("Errores ({})", self.errors.len()), |ui| {
+        card(ui, ICON_ERROR, &format!("Errores ({})", self.errors.len()), |ui| {
             egui::ScrollArea::vertical().id_salt("errors").max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                 for e in &self.errors {
                     ui.colored_label(color, e);

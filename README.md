@@ -112,6 +112,11 @@ semitransparentes del recorte y genera `assets/AppIcon.icns` (macOS), `assets/ic
 `.exe` de Windows incrusta el `.ico` al compilar en Windows (si no se puede, la compilación avisa y la ventana
 sigue mostrando el icono).
 
+## Tipografía e iconos
+
+La interfaz usa [Inter](https://rsms.me/inter/) (`assets/fonts`, licencia SIL OFL 1.1 en `assets/fonts/Inter-LICENSE.txt`)
+y los iconos Material Symbols del crate `egui_material_icons` (Apache 2.0). Ambos van incrustados en el ejecutable.
+
 ## Dónde guarda la sesión
 
 Una configuración propia de rclone, separada de la que tengas tú:
