@@ -130,6 +130,14 @@ Variables opcionales: `ONEDRIVE_COPIER_CONF` (otra ruta de configuración) y `ON
 cargo test --release
 ```
 
+Para ver la interfaz sin abrir la aplicación, esta prueba ignorada dibuja la ventana a varios tamaños (tema oscuro y
+claro) y guarda capturas PNG en `target/screenshots` (o en `SCREENSHOT_DIR`). Necesita una GPU o un driver Vulkan por
+software como lavapipe (`mesa-vulkan-drivers` en Ubuntu):
+
+```bash
+cargo test --release screenshots -- --ignored
+```
+
 Las pruebas contra un OneDrive real están marcadas como ignoradas. Hace falta una sesión ya iniciada
 (`ONEDRIVE_COPIER_CONF`), el camino de una carpeta pequeña de OneDrive con al menos 2 ficheros y sin subcarpetas
 (`ONEDRIVE_COPIER_TEST_FOLDER`) y una carpeta de destino local (`ONEDRIVE_COPIER_TEST_DEST`):

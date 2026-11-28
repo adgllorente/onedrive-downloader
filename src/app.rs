@@ -13,8 +13,80 @@ use crate::text;
 
 const MAX_ERRORS: usize = 500;
 const INDENT: f32 = 18.0;
-const ARROW: f32 = 16.0;
-const RED: egui::Color32 = egui::Color32::LIGHT_RED;
+const ARROW: f32 = 14.0;
+const ROW_HEIGHT: f32 = 26.0;
+const DATE_COLUMN: f32 = 78.0;
+const SIZE_COLUMN: f32 = 64.0;
+const CARD_GAP: f32 = 10.0;
+/// Narrowest the tree and the copy panel can get, so neither squeezes the other when resizing.
+const TREE_MIN: f32 = 280.0;
+const COPY_MIN: f32 = 360.0;
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0, 120, 212);
+const OK_GREEN: egui::Color32 = egui::Color32::from_rgb(46, 160, 67);
+
+/// Shared look for both themes: roomier spacing, rounded widgets and OneDrive blue as the accent.
+pub fn setup_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| {
+        use egui::{FontId, TextStyle};
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+        style.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.interact_size.y = 24.0;
+        let radius = egui::CornerRadius::same(6);
+        let widgets = &mut style.visuals.widgets;
+        for w in [&mut widgets.noninteractive, &mut widgets.inactive, &mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            w.corner_radius = radius;
+        }
+        style.visuals.selection.bg_fill = ACCENT;
+        style.visuals.hyperlink_color = ACCENT;
+    });
+}
+
+/// A titled, rounded box that groups related controls.
+fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let visuals = ui.visuals();
+    let fill = if visuals.dark_mode { egui::Color32::from_gray(34) } else { egui::Color32::from_gray(253) };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(visuals.widgets.noninteractive.bg_stroke)
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(title).strong().size(15.0));
+            ui.add_space(2.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// Centres a column of at most 520 points for the screens that only show a message.
+fn centered(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width().min(520.0);
+    ui.add_space((ui.available_height() * 0.18).max(12.0));
+    ui.horizontal(|ui| {
+        ui.add_space((ui.available_width() - width) / 2.0);
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            add(ui);
+        });
+    });
+}
+
+fn primary_button(label: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).strong().color(egui::Color32::WHITE)).fill(ACCENT).min_size(egui::vec2(110.0, 30.0))
+}
+
+/// A right-aligned, fixed-width column of weak text, so dates and sizes line up from row to row.
+fn column(ui: &mut egui::Ui, width: f32, text: String) {
+    ui.allocate_ui_with_layout(egui::vec2(width, ui.available_height()), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_width(width);
+        ui.weak(text);
+    });
+}
 
 enum Msg {
     LoginDone(Result<(), String>),
@@ -70,11 +142,6 @@ enum Row<'a> {
     Loading(usize),
     Empty(usize),
     Failed { depth: usize, path: String, message: String },
-}
-
-fn detail(modified: Option<i64>, size: Option<u64>) -> String {
-    let parts: Vec<String> = [modified.map(text::format_date), size.map(human_bytes)].into_iter().flatten().collect();
-    parts.join(" · ")
 }
 
 fn describe(item: &PlanItem) -> String {
@@ -365,82 +432,103 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let copying = self.is_copying();
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.strong("Copiar de OneDrive");
-            ui.separator();
-            if self.logged_in {
-                ui.label("Sesión iniciada");
-                if ui.add_enabled(!self.is_copying(), egui::Button::new("Cerrar sesión")).clicked() {
-                    self.logout();
+            ui.label(egui::RichText::new("Copiar de OneDrive").strong().size(16.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.logged_in {
+                    if ui.add_enabled(!copying, egui::Button::new("Cerrar sesión")).clicked() {
+                        self.logout();
+                    }
+                    ui.weak("Sesión iniciada");
+                    let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 4.0, OK_GREEN);
+                } else {
+                    ui.weak("Sin sesión");
                 }
-            } else {
-                ui.label("Sin sesión");
-            }
+            });
         });
+        ui.add_space(6.0);
     }
 
     fn missing_rclone(&mut self, ui: &mut egui::Ui) {
-        ui.heading("No encuentro rclone");
-        ui.label("Esta aplicación usa rclone para hablar con OneDrive. Instálalo y pulsa «Volver a comprobar»:");
-        ui.monospace("macOS:    brew install rclone");
-        ui.monospace("Windows:  winget install Rclone.Rclone");
-        ui.label("También puedes copiar el ejecutable de rclone junto a esta aplicación, o indicarlo a mano.");
-        ui.horizontal(|ui| {
-            if ui.button("Volver a comprobar").clicked() {
-                self.rclone = engine::find_rclone();
-            }
-            if ui.button("Elegir rclone...").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_file()
-            {
-                self.rclone = Some(path);
-            }
+        centered(ui, |ui| {
+            card(ui, "No encuentro rclone", |ui| {
+                ui.label("Esta aplicación usa rclone para hablar con OneDrive. Instálalo y pulsa «Volver a comprobar»:");
+                ui.add_space(4.0);
+                ui.monospace("macOS:    brew install rclone");
+                ui.monospace("Windows:  winget install Rclone.Rclone");
+                ui.add_space(4.0);
+                ui.weak("También puedes copiar el ejecutable de rclone junto a esta aplicación, o indicarlo a mano.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add(primary_button("Volver a comprobar")).clicked() {
+                        self.rclone = engine::find_rclone();
+                    }
+                    if ui.button("Elegir rclone…").clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_file()
+                    {
+                        self.rclone = Some(path);
+                    }
+                });
+            });
         });
     }
 
     fn login_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Inicia sesión en OneDrive");
-        ui.label("Se abrirá el navegador para que autorices el acceso con tu cuenta de Microsoft.");
-        ui.label("La aplicación solo pide permiso de lectura: no puede modificar ni borrar nada en OneDrive.");
-        ui.add_space(8.0);
-        match &self.login {
-            LoginState::Running => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Esperando a que termines en el navegador...");
-                });
-                if ui.button("Cancelar").clicked() {
-                    self.control.cancel();
+        centered(ui, |ui| {
+            card(ui, "Inicia sesión en OneDrive", |ui| {
+                ui.label("Se abrirá el navegador para que autorices el acceso con tu cuenta de Microsoft.");
+                ui.weak("La aplicación solo pide permiso de lectura: no puede modificar ni borrar nada en OneDrive.");
+                ui.add_space(10.0);
+                match &self.login {
+                    LoginState::Running => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Esperando a que termines en el navegador…");
+                        });
+                        if ui.button("Cancelar").clicked() {
+                            self.control.cancel();
+                        }
+                    }
+                    state => {
+                        if let LoginState::Failed(e) = state {
+                            ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo iniciar sesión: {e}"));
+                            ui.add_space(4.0);
+                        }
+                        if ui.add(primary_button("Iniciar sesión")).clicked() {
+                            self.start_login();
+                        }
+                    }
                 }
-            }
-            state => {
-                if let LoginState::Failed(e) = state {
-                    ui.colored_label(RED, format!("No se pudo iniciar sesión: {e}"));
-                }
-                if ui.button("Iniciar sesión").clicked() {
-                    self.start_login();
-                }
-            }
-        }
+            });
+        });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.heading("Carpetas y ficheros");
-            if ui.small_button("Actualizar").clicked() {
-                self.refresh();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Actualizar").on_hover_text("Volver a leer OneDrive").clicked() {
+                    self.refresh();
+                }
+            });
         });
         ui.horizontal(|ui| {
             let label = ui.label("Buscar:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("carpeta en todo OneDrive...")
-                    .desired_width((ui.available_width() - 34.0).max(80.0)),
-            )
-            .labelled_by(label.id);
-            if ui.add_enabled(!self.query.is_empty(), egui::Button::new("x")).on_hover_text("Borrar la búsqueda").clicked() {
-                self.query.clear();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!self.query.is_empty(), egui::Button::new("×")).on_hover_text("Borrar la búsqueda").clicked() {
+                    self.query.clear();
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("carpeta en todo OneDrive…")
+                        .desired_width(ui.available_width()),
+                )
+                .labelled_by(label.id);
+            });
         });
         ui.horizontal(|ui| {
             let label = ui.label("Ordenar por:");
@@ -458,11 +546,12 @@ impl App {
     }
 
     fn index_status(&mut self, ui: &mut egui::Ui, results: usize) {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         match &self.index_state {
             IndexState::Running => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.weak(format!("Indexando carpetas... {} encontradas · {results} resultados", self.index.len()));
+                    ui.weak(format!("Indexando carpetas… {} encontradas · {results} resultados", self.index.len()));
                 });
             }
             IndexState::Done(note) => {
@@ -472,7 +561,7 @@ impl App {
                 }
             }
             IndexState::Failed(e) => {
-                ui.colored_label(RED, format!("No se pudo indexar: {e}"));
+                ui.colored_label(ui.visuals().error_fg_color, format!("No se pudo indexar: {e}"));
                 if ui.small_button("Reintentar").clicked() {
                     self.index_state = IndexState::Idle;
                 }
@@ -524,12 +613,26 @@ impl App {
         }
     }
 
+    /// Draws one row of the tree (or of the search results) with a fixed height, so `show_rows` can virtualise
+    /// the list. Names are truncated to the panel width; dates and sizes go in right-aligned columns that are
+    /// hidden when the panel gets too narrow.
     fn draw_row(&self, ui: &mut egui::Ui, row: &Row<'_>, actions: &mut Vec<Action>) {
-        ui.horizontal(|ui| match row {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        if matches!(row, Row::Entry { .. } | Row::Match(_)) && ui.rect_contains_pointer(rect) {
+            ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill.gamma_multiply(0.6));
+        }
+        let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let ui = &mut row_ui;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        let (show_date, show_size) = (rect.width() >= 300.0, rect.width() >= 400.0);
+        match row {
             Row::Loading(depth) => {
                 ui.add_space(*depth as f32 * INDENT + ARROW);
                 ui.spinner();
-                ui.weak("Cargando...");
+                ui.weak("Cargando…");
             }
             Row::Empty(depth) => {
                 ui.add_space(*depth as f32 * INDENT + ARROW);
@@ -537,10 +640,14 @@ impl App {
             }
             Row::Failed { depth, path, message } => {
                 ui.add_space(*depth as f32 * INDENT + ARROW);
-                ui.colored_label(RED, message);
-                if ui.small_button("Reintentar").clicked() {
-                    actions.push(Action::Retry(path.clone()));
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Reintentar").clicked() {
+                        actions.push(Action::Retry(path.clone()));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                    });
+                });
             }
             Row::Entry { depth, entry } => {
                 ui.add_space(*depth as f32 * INDENT);
@@ -554,18 +661,34 @@ impl App {
                 } else {
                     ui.add_space(ARROW + ui.spacing().item_spacing.x);
                 }
-                self.check_box(ui, &entry.path, entry.is_dir, &entry.name, actions);
-                ui.weak(detail(entry.modified, entry.size));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if show_size {
+                        column(ui, SIZE_COLUMN, entry.size.map(human_bytes).unwrap_or_default());
+                    }
+                    if show_date {
+                        column(ui, DATE_COLUMN, entry.modified.map(text::format_date).unwrap_or_default());
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.check_box(ui, &entry.path, entry.is_dir, &entry.name, actions);
+                    });
+                });
             }
             Row::Match(item) => {
-                self.check_box(ui, &item.path, true, &item.name, actions);
-                let parent = item.parent();
-                ui.weak(format!("{} · {}", if parent.is_empty() { "raíz" } else { parent }, detail(item.modified, None)));
-                if ui.small_button("Abrir").on_hover_text("Mostrar en el árbol").clicked() {
-                    actions.push(Action::Reveal(item.path.clone()));
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Abrir").on_hover_text("Mostrar en el árbol").clicked() {
+                        actions.push(Action::Reveal(item.path.clone()));
+                    }
+                    if show_date {
+                        column(ui, DATE_COLUMN, item.modified.map(text::format_date).unwrap_or_default());
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        self.check_box(ui, &item.path, true, &item.name, actions);
+                        let parent = item.parent();
+                        ui.weak(if parent.is_empty() { "raíz" } else { parent }).on_hover_text(&item.path);
+                    });
+                });
             }
-        });
+        }
     }
 
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
@@ -584,15 +707,17 @@ impl App {
             let rows = if searching { self.search_rows() } else { self.tree_rows(&mut to_load) };
             let found = wanted.as_ref().and_then(|w| rows.iter().position(|r| matches!(r, Row::Entry { entry, .. } if &entry.path == w)));
             let still_loading = rows.iter().any(|r| matches!(r, Row::Loading(_)));
-            let row_height = ui.spacing().interact_size.y;
-            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-            if let Some(index) = found {
-                area = area.vertical_scroll_offset((index as f32 * (row_height + ui.spacing().item_spacing.y) - 40.0).max(0.0));
-            }
-            area.show_rows(ui, row_height, rows.len(), |ui, range| {
-                for row in &rows[range] {
-                    self.draw_row(ui, row, &mut actions);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                if let Some(index) = found {
+                    area = area.vertical_scroll_offset((index as f32 * ROW_HEIGHT - 40.0).max(0.0));
                 }
+                area.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        self.draw_row(ui, row, &mut actions);
+                    }
+                });
             });
             (found, still_loading)
         };
@@ -605,116 +730,154 @@ impl App {
         self.apply(actions);
     }
 
-    fn selection_panel(&mut self, ui: &mut egui::Ui, plan: &[PlanItem]) {
-        ui.heading("Selección");
-        if plan.is_empty() {
-            ui.label("Marca carpetas o ficheros en la lista. Al marcar una carpeta se incluye todo lo que contiene; puedes desmarcar lo que no quieras.");
-        }
+    fn selection_card(&mut self, ui: &mut egui::Ui, plan: &[PlanItem]) {
         let mut remove = Vec::new();
-        egui::ScrollArea::vertical().id_salt("plan").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
-            for item in plan {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Quitar").clicked() {
-                        remove.push(item.clone());
+        card(ui, "Selección", |ui| {
+            if plan.is_empty() {
+                ui.weak("Marca carpetas o ficheros en la lista. Al marcar una carpeta se incluye todo lo que contiene; puedes desmarcar lo que no quieras.");
+            } else {
+                egui::ScrollArea::vertical().id_salt("plan").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for item in plan {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Quitar").clicked() {
+                                    remove.push(item.clone());
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(describe(item)).truncate());
+                                });
+                            });
+                        });
                     }
-                    ui.label(describe(item));
                 });
             }
+            ui.add_space(4.0);
+            let calculating = matches!(self.size, SizeState::Running);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!plan.is_empty() && !calculating, egui::Button::new("Calcular tamaño")).clicked() {
+                    self.start_size(plan.to_vec());
+                }
+                match &self.size {
+                    SizeState::Unknown => {}
+                    SizeState::Running => {
+                        ui.spinner();
+                        ui.weak("Calculando…");
+                    }
+                    SizeState::Done { files, bytes } => {
+                        ui.label(egui::RichText::new(format!("{files} ficheros · {}", human_bytes(*bytes))).strong());
+                    }
+                    SizeState::Failed(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                    }
+                }
+            });
         });
         for item in remove {
             self.remove_from_selection(&item);
         }
+    }
 
-        let calculating = matches!(self.size, SizeState::Running);
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!plan.is_empty() && !calculating, egui::Button::new("Calcular tamaño")).clicked() {
-                self.start_size(plan.to_vec());
+    fn destination_card(&mut self, ui: &mut egui::Ui, plan: &[PlanItem]) {
+        let copying = self.is_copying();
+        card(ui, "Destino", |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Carpeta:");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Elegir…").clicked()
+                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.dest = dir.display().to_string();
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.dest).hint_text("elige dónde copiar").desired_width(ui.available_width()))
+                        .labelled_by(label.id);
+                });
+            });
+            ui.checkbox(&mut self.skip_existing, "No sobrescribir los ficheros que ya existan en el destino");
+            ui.horizontal(|ui| {
+                let label = ui.label("Descargas simultáneas:");
+                ui.add(egui::DragValue::new(&mut self.transfers).range(1..=16)).labelled_by(label.id).on_hover_text(
+                    "4 por defecto. Más no siempre acelera: OneDrive limita el ritmo por cuenta.",
+                );
+            });
+            ui.weak("Cada carpeta se copia dentro del destino, con su mismo nombre. Nunca se borra nada.");
+            ui.add_space(8.0);
+            let can_copy = !copying && !plan.is_empty() && !self.dest.trim().is_empty();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(can_copy, primary_button("Copiar")).clicked() {
+                    self.start_copy();
+                }
+                if copying && ui.add(egui::Button::new("Cancelar").min_size(egui::vec2(0.0, 30.0))).clicked() {
+                    self.control.cancel();
+                }
+            });
+        });
+    }
+
+    fn progress_card(&self, ui: &mut egui::Ui) {
+        match &self.copy {
+            CopyState::Idle => {}
+            CopyState::Finished(summary) => {
+                card(ui, "Resultado", |ui| {
+                    ui.label(summary);
+                });
             }
-            match &self.size {
-                SizeState::Unknown => {}
-                SizeState::Running => {
-                    ui.spinner();
-                    ui.weak("Calculando...");
-                }
-                SizeState::Done { files, bytes } => {
-                    ui.label(format!("{files} ficheros · {}", human_bytes(*bytes)));
-                }
-                SizeState::Failed(e) => {
-                    ui.colored_label(RED, e);
-                }
+            CopyState::Running { index, total, name, progress } => {
+                card(ui, "Copiando", |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.label(format!("Elemento {} de {}: {}", index + 1, total, name));
+                    let fraction = if progress.total_bytes > 0 { progress.bytes as f32 / progress.total_bytes as f32 } else { 0.0 };
+                    let fraction = fraction.clamp(0.0, 1.0);
+                    ui.add(egui::ProgressBar::new(fraction).fill(ACCENT).desired_height(10.0).corner_radius(egui::CornerRadius::same(5)));
+                    let eta = progress.eta.map(|s| format!(" · quedan {}", human_eta(s))).unwrap_or_default();
+                    ui.label(format!(
+                        "{:.0} % · {} de {} · {}/s{}",
+                        fraction * 100.0,
+                        human_bytes(progress.bytes),
+                        human_bytes(progress.total_bytes),
+                        human_bytes(progress.speed as u64),
+                        eta
+                    ));
+                    ui.label(format!("Ficheros: {} de {}", progress.files_done, progress.files_total));
+                    for current in &progress.current {
+                        ui.weak(current).on_hover_text(current);
+                    }
+                });
             }
+        }
+    }
+
+    fn errors_card(&self, ui: &mut egui::Ui) {
+        if self.errors.is_empty() {
+            return;
+        }
+        let color = ui.visuals().error_fg_color;
+        card(ui, &format!("Errores ({})", self.errors.len()), |ui| {
+            egui::ScrollArea::vertical().id_salt("errors").max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
+                for e in &self.errors {
+                    ui.colored_label(color, e);
+                }
+            });
         });
     }
 
     fn copy_panel(&mut self, ui: &mut egui::Ui) {
         let plan = self.selection.plan();
-        self.selection_panel(ui, &plan);
-        ui.separator();
-
-        ui.horizontal(|ui| {
-            let label = ui.label("Destino:");
-            ui.add(egui::TextEdit::singleline(&mut self.dest).desired_width((ui.available_width() - 110.0).max(100.0)))
-                .labelled_by(label.id);
-            if ui.button("Elegir...").clicked()
-                && let Some(dir) = rfd::FileDialog::new().pick_folder()
-            {
-                self.dest = dir.display().to_string();
+        egui::ScrollArea::vertical().id_salt("copy").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(4.0);
+            self.selection_card(ui, &plan);
+            ui.add_space(CARD_GAP);
+            self.destination_card(ui, &plan);
+            if !matches!(self.copy, CopyState::Idle) {
+                ui.add_space(CARD_GAP);
+                self.progress_card(ui);
             }
+            if !self.errors.is_empty() {
+                ui.add_space(CARD_GAP);
+                self.errors_card(ui);
+            }
+            ui.add_space(4.0);
         });
-        ui.checkbox(&mut self.skip_existing, "No sobrescribir los ficheros que ya existan en el destino");
-        ui.horizontal(|ui| {
-            let label = ui.label("Descargas simultáneas:");
-            ui.add(egui::DragValue::new(&mut self.transfers).range(1..=16)).labelled_by(label.id);
-            ui.weak("(4 por defecto; más no siempre acelera, OneDrive limita el ritmo)");
-        });
-        ui.label("Cada carpeta se copia dentro del destino, con su mismo nombre. Nunca se borra nada.");
-        ui.add_space(6.0);
-
-        let copying = self.is_copying();
-        let can_copy = !copying && !plan.is_empty() && !self.dest.trim().is_empty();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(can_copy, egui::Button::new("Copiar")).clicked() {
-                self.start_copy();
-            }
-            if copying && ui.button("Cancelar").clicked() {
-                self.control.cancel();
-            }
-        });
-        ui.add_space(6.0);
-
-        match &self.copy {
-            CopyState::Idle => {}
-            CopyState::Finished(summary) => {
-                ui.label(summary);
-            }
-            CopyState::Running { index, total, name, progress } => {
-                ui.label(format!("Elemento {} de {}: {}", index + 1, total, name));
-                let fraction = if progress.total_bytes > 0 { progress.bytes as f32 / progress.total_bytes as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).show_percentage());
-                let eta = progress.eta.map(|s| format!(" · quedan {}", human_eta(s))).unwrap_or_default();
-                ui.label(format!(
-                    "{} de {} · {}/s{}",
-                    human_bytes(progress.bytes),
-                    human_bytes(progress.total_bytes),
-                    human_bytes(progress.speed as u64),
-                    eta
-                ));
-                ui.label(format!("Ficheros: {} de {}", progress.files_done, progress.files_total));
-                for current in &progress.current {
-                    ui.weak(current);
-                }
-            }
-        }
-
-        if !self.errors.is_empty() {
-            ui.separator();
-            ui.colored_label(RED, format!("Errores ({})", self.errors.len()));
-            egui::ScrollArea::vertical().id_salt("errors").auto_shrink([false, false]).show(ui, |ui| {
-                for e in &self.errors {
-                    ui.colored_label(RED, e);
-                }
-            });
-        }
     }
 }
 
@@ -732,7 +895,13 @@ impl App {
         } else if !self.logged_in {
             egui::CentralPanel::default_margins().show(ui, |ui| self.login_screen(ui));
         } else {
-            egui::Panel::left("tree").resizable(true).default_size(460.0).min_size(300.0).show(ui, |ui| self.tree_panel(ui));
+            let total = ui.available_width();
+            let max = (total - COPY_MIN).max(TREE_MIN);
+            egui::Panel::left("tree")
+                .resizable(true)
+                .default_size((total * 0.5).clamp(TREE_MIN, 560.0))
+                .size_range(TREE_MIN..=max)
+                .show(ui, |ui| self.tree_panel(ui));
             egui::CentralPanel::default_margins().show(ui, |ui| self.copy_panel(ui));
         }
     }
@@ -795,7 +964,7 @@ mod tests {
     }
 
     fn harness(app: App) -> Harness<'static, App> {
-        Harness::builder().with_size(egui::vec2(1100.0, 700.0)).build_ui_state(
+        Harness::builder().with_size(egui::vec2(1100.0, 700.0)).with_context_setup(setup_style).build_ui_state(
             |ui, app: &mut App| {
                 app.pump();
                 app.show(ui);
@@ -954,5 +1123,99 @@ mod tests {
         let mut screen = harness(logged_out);
         screen.run_steps(2);
         screen.get_by_label_contains("rechazado");
+    }
+
+    /// A busy, realistic state: long names, nested folders, a partial selection, a copy in progress and errors.
+    fn busy_app() -> App {
+        let mut app = app();
+        app.nodes.insert(
+            String::new(),
+            NodeState::Loaded(vec![
+                entry("", "Imágenes", true, None, 1_700_000_000),
+                entry("", "Documentos", true, None, 1_690_000_000),
+                entry("", "Proyectos de la empresa con un nombre bastante largo 2019-2024", true, None, 1_650_000_000),
+                entry("", "Música", true, None, 1_600_000_000),
+                entry("", "notas de la reunión trimestral con el equipo de producto.txt", false, Some(2048), 1_710_000_000),
+                entry("", "presupuesto.xlsx", false, Some(184_000), 1_705_000_000),
+            ]),
+        );
+        app.nodes.insert(
+            "Imágenes".to_string(),
+            NodeState::Loaded(vec![
+                entry("Imágenes", "2015", true, None, 1_420_000_000),
+                entry("Imágenes", "2016", true, None, 1_450_000_000),
+                entry("Imágenes", "Vacaciones en la costa de Asturias y Cantabria (verano)", true, None, 1_500_000_000),
+                entry("Imágenes", "IMG_20230715_183422_HDR_panorámica_final_editada.jpg", false, Some(5_400_000), 1_689_000_000),
+                entry("Imágenes", "foto.jpg", false, Some(5_000_000), 1_680_000_000),
+            ]),
+        );
+        app.nodes.insert("Imágenes/2015".to_string(), NodeState::Loaded(Vec::new()));
+        app.nodes.insert("Imágenes/2016".to_string(), NodeState::Loading);
+        app.resort();
+        app.expanded.extend(["Imágenes", "Imágenes/2015", "Imágenes/2016", "Documentos"].map(String::from));
+        app.selection.set("Imágenes", true, true);
+        app.selection.set("Imágenes/foto.jpg", false, false);
+        app.selection.set("Proyectos de la empresa con un nombre bastante largo 2019-2024", true, true);
+        app.selection.set("notas de la reunión trimestral con el equipo de producto.txt", false, true);
+        app.size = SizeState::Done { files: 1234, bytes: 48_300_000_000 };
+        app.dest = "/home/usuario/Copias de seguridad/OneDrive/2024-11-28".to_string();
+        app.copy = CopyState::Running {
+            index: 1,
+            total: 3,
+            name: "Proyectos de la empresa con un nombre bastante largo 2019-2024".to_string(),
+            progress: Progress {
+                bytes: 12_400_000_000,
+                total_bytes: 31_000_000_000,
+                speed: 4_300_000.0,
+                eta: Some(4321),
+                files_done: 412,
+                files_total: 980,
+                current: vec![
+                    "Proyectos de la empresa con un nombre bastante largo 2019-2024/Cliente A/entregables/vídeo_final_4K.mov".to_string(),
+                    "Proyectos de la empresa con un nombre bastante largo 2019-2024/Cliente B/fotos/IMG_0001.CR2".to_string(),
+                ],
+            },
+        };
+        for i in 0..4 {
+            app.errors.push(format!(
+                "Proyectos de la empresa con un nombre bastante largo 2019-2024/Cliente C/archivo_{i}.pdf: Failed to copy: couldn't open file: 403 Forbidden"
+            ));
+        }
+        app
+    }
+
+    /// Renders the app at several window sizes into `$SCREENSHOT_DIR` (default `target/screenshots`).
+    /// Needs a GPU or a software Vulkan driver (lavapipe): `cargo test --release screenshots -- --ignored`.
+    #[test]
+    #[ignore]
+    fn screenshots() {
+        let dir = std::env::var("SCREENSHOT_DIR").map_or_else(|_| PathBuf::from("target/screenshots"), PathBuf::from);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shots: [(&str, egui::Theme, [f32; 2]); 5] = [
+            ("login-1000x600", egui::Theme::Dark, [1000.0, 600.0]),
+            ("normal-1280x800", egui::Theme::Dark, [1280.0, 800.0]),
+            ("light-1280x800", egui::Theme::Light, [1280.0, 800.0]),
+            ("medium-1000x600", egui::Theme::Dark, [1000.0, 600.0]),
+            ("min-760x480", egui::Theme::Dark, [760.0, 480.0]),
+        ];
+        for (name, theme, size) in shots {
+            let mut harness = Harness::builder().with_size(egui::Vec2::from(size)).with_theme(theme).with_context_setup(setup_style).wgpu().build_ui_state(
+                |ui, app: &mut App| {
+                    app.pump();
+                    app.show(ui);
+                },
+                if name.starts_with("login") {
+                    let mut app = busy_app();
+                    app.logged_in = false;
+                    app
+                } else {
+                    busy_app()
+                },
+            );
+            harness.run_steps(4);
+            let path = dir.join(format!("{name}.png"));
+            harness.render().unwrap().save(&path).unwrap();
+            println!("{}", path.display());
+        }
     }
 }
