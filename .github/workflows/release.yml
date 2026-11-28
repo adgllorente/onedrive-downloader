@@ -2,9 +2,14 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    tags: ["v*", "[0-9]+.[0-9]+.[0-9]+*"]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,16 +38,37 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             rclone: windows-amd64
+          - name: linux-x86_64
+            os: ubuntu-latest
+            rclone: linux-amd64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            rclone: linux-arm64
     steps:
       - uses: actions/checkout@v4
 
       - name: Versión
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+            if [[ "${GITHUB_REF_NAME#v}" != "$cargo_version" ]]; then
+              echo "::error::La etiqueta $GITHUB_REF_NAME no coincide con la versión de Cargo.toml ($cargo_version)"
+              exit 1
+            fi
             echo "VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "VERSION=nightly" >> "$GITHUB_ENV"
           else
             echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           fi
+
+      - name: Dependencias del sistema (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libgtk-3-dev
 
       - name: Instalar Rust
         run: |
@@ -102,15 +128,39 @@ jobs:
           Copy-Item target/release/onedrive-copier.exe, rclone.exe, README.md dist/pkg/
           Compress-Archive -Path dist/pkg/* -DestinationPath "dist/OneDrive-Downloader-$env:VERSION-${{ matrix.name }}.zip"
 
+      - name: Descargar rclone (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          base="https://downloads.rclone.org/${RCLONE_VERSION}"
+          file="rclone-${RCLONE_VERSION}-${{ matrix.rclone }}.zip"
+          curl -fsSLO "$base/$file"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep " $file\$" SHA256SUMS | sha256sum -c -
+          unzip -q "$file"
+          cp "rclone-${RCLONE_VERSION}-${{ matrix.rclone }}/rclone" rclone
+          chmod +x rclone
+
+      - name: Compilar y empaquetar (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release
+          pkg="OneDrive-Downloader-${VERSION}-${{ matrix.name }}"
+          mkdir -p "dist/$pkg"
+          install -m 755 target/release/onedrive-copier rclone "dist/$pkg/"
+          cp README.md "dist/$pkg/"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
           if-no-files-found: error
 
   release:
     name: Publicar release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -128,7 +178,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
-          gh release create "$GITHUB_REF_NAME" dist/*.zip \
+          gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
-            --notes-file .github/release-notes.md
+            --notes-file .github/release-notes.md \
+            --verify-tag
+
+  nightly:
+    name: Publicar nightly
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: nightly
+      cancel-in-progress: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Reemplazar la release nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          {
+            echo "> **Compilación nightly** de \`main\` (commit ${GITHUB_SHA::7}, $(date -u +%Y-%m-%d)). Puede ser inestable;"
+            echo "> para uso normal descarga la última versión estable."
+            echo
+            cat .github/release-notes.md
+          } > notes.md
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create nightly dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Nightly (${GITHUB_SHA::7})" \
+            --notes-file notes.md \
+            --prerelease \
+            --latest=false
