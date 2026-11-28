@@ -104,7 +104,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           RCLONE_BIN="$PWD/rclone" scripts/bundle-macos.sh
-          ditto -c -k --keepParent "dist/Copiar de OneDrive.app" "dist/OneDrive-Downloader-${VERSION}-${{ matrix.name }}.zip"
+          ditto -c -k --keepParent "dist/Copiar de OneDrive.app" "dist/OneDrive-Downloader-${VERSION}-${{ matrix.name }}-portable.zip"
+          scripts/make-dmg-macos.sh "dist/OneDrive-Downloader-${VERSION}-${{ matrix.name }}.dmg"
 
       - name: Descargar rclone (Windows)
         if: runner.os == 'Windows'
@@ -126,7 +127,18 @@ jobs:
           cargo build --release
           New-Item -ItemType Directory -Force dist/pkg | Out-Null
           Copy-Item target/release/onedrive-copier.exe, rclone.exe, README.md dist/pkg/
-          Compress-Archive -Path dist/pkg/* -DestinationPath "dist/OneDrive-Downloader-$env:VERSION-${{ matrix.name }}.zip"
+          Compress-Archive -Path dist/pkg/* -DestinationPath "dist/OneDrive-Downloader-$env:VERSION-${{ matrix.name }}-portable.zip"
+
+      - name: Instalador (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          & $iscc "/DAppVersion=$env:VERSION" "/DOutputName=OneDrive-Downloader-$env:VERSION-${{ matrix.name }}-setup" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló ($LASTEXITCODE)" }
 
       - name: Descargar rclone (Linux)
         if: runner.os == 'Linux'
@@ -144,7 +156,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --release
-          pkg="OneDrive-Downloader-${VERSION}-${{ matrix.name }}"
+          pkg="OneDrive-Downloader-${VERSION}-${{ matrix.name }}-portable"
           mkdir -p "dist/$pkg"
           install -m 755 target/release/onedrive-copier rclone "dist/$pkg/"
           cp README.md "dist/$pkg/"
@@ -156,6 +168,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.dmg
+            dist/*-setup.exe
           if-no-files-found: error
 
   release:
